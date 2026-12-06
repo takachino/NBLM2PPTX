@@ -23,10 +23,12 @@ fn observed_block(rows: &[(&str, BBox)]) -> Block {
             spans: vec![Span {
                 text: Some((*text).to_owned()),
                 image_path: None,
+                ..Default::default()
             }],
             bbox: Some(*bbox),
             observation_bbox: Some(*bbox),
             confidence_milli: Some(1000),
+            ..Default::default()
         })
         .collect();
     block
@@ -37,6 +39,7 @@ fn text_frames(block: Block) -> Vec<(n2p_ooxml::slide::TextBoxInfo, f64)> {
     let layout = LayoutPage {
         size_pt: (1376.0, 768.0),
         blocks: vec![block],
+        ..Default::default()
     };
     let (deck, _) = build_deck(
         &[PageInput {

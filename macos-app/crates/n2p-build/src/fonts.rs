@@ -51,9 +51,11 @@ pub const CANDIDATES: &[(&str, &[&str])] = &[
         &["sourcehansanstc", "sourcehansanstr", "sourcehansans-tw"],
     ),
     ("PingFang TC", &["pingfang"]),
-    ("Microsoft JhengHei", &["jhenghei"]),
+    ("Microsoft JhengHei", &["jhenghei", "msjh"]),
     ("Heiti TC", &["stheiti", "heiti"]),
     ("LiHei Pro", &["lihei"]),
+    ("Microsoft YaHei", &["msyh", "yahei"]),
+    ("Yu Gothic", &["yugoth"]),
 ];
 
 /// 日文候選字型，依偏好排序。
@@ -78,6 +80,8 @@ pub const CANDIDATES_JP: &[(&str, &[&str])] = &[
         &["hiraginosansw", "ヒラギノ角ゴシック", "ヒラギノ角ゴシック"],
     ),
     ("YuGothic", &["yugothic", "游ゴシック", "游ゴシック"]),
+    // Windows の游ゴシックは `YuGothR.ttc` などの短い名前で、ファミリー名に空白が入る。
+    ("Yu Gothic", &["yugothr", "yugothm", "yugothb", "yugothl"]),
     ("Meiryo", &["meiryo", "メイリオ"]),
 ];
 
@@ -123,8 +127,25 @@ pub fn detect_script(text: &str) -> CjkScript {
     }
 }
 
-/// 標準字型目錄（依 macOS 慣例）。
+/// 標準字型目錄（依平台慣例）。
 fn font_dirs() -> Vec<PathBuf> {
+    if cfg!(target_os = "windows") {
+        let mut dirs = Vec::new();
+        let sys_fonts = std::env::var_os("SystemRoot")
+            .filter(|v| !v.is_empty())
+            .map(|root| PathBuf::from(root).join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+        dirs.push(sys_fonts);
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(
+                PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            );
+        }
+        return dirs;
+    }
     let mut dirs = vec![
         PathBuf::from("/System/Library/Fonts"),
         PathBuf::from("/System/Library/Fonts/Supplemental"),
@@ -271,6 +292,14 @@ mod tests {
             pick_from_for(CjkScript::SimplifiedChinese, &sc_installed),
             Some("Noto Sans SC")
         );
+    }
+
+    #[test]
+    fn picks_windows_japanese_fonts_by_script() {
+        let yu = files(&["YuGothR.ttc", "msjh.ttc"]);
+        assert_eq!(pick_from_for(CjkScript::Japanese, &yu), Some("Yu Gothic"));
+        let meiryo = files(&["meiryo.ttc", "msjh.ttc"]);
+        assert_eq!(pick_from_for(CjkScript::Japanese, &meiryo), Some("Meiryo"));
     }
 
     #[test]

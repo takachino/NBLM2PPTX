@@ -7,8 +7,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, RichText};
 use n2p_image::models::{ModelFile, ModelState, Purpose};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSArray, NSURL};
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 
 use crate::debug::DebugHooks;
 use crate::i18n::Language;
@@ -64,12 +66,8 @@ impl App {
             lang,
             pdfs: Vec::new(),
             mode: OutputMode::Standard,
-            // 沙盒下拖進來的 PDF 只開放那個檔案、寫不到它所在的資料夾，預設改存「下載項目」
-            out_dir: if cfg!(feature = "appstore") {
-                model::downloads_dir()
-            } else {
-                None
-            },
+            // 一般版預設與 PDF 同資料夾。App Store 版沒有預設：沙盒只開放使用者在面板選的資料夾
+            out_dir: None,
             overwrite: false,
             advanced_open: false,
             settings: Settings::default(),
@@ -85,6 +83,13 @@ impl App {
             debug,
         };
         app.refresh_models();
+        #[cfg(all(feature = "cloud", not(feature = "appstore")))]
+        if let Some(saved_key) = n2p_cloud::load_saved_key()
+            && !saved_key.trim().is_empty()
+        {
+            app.settings.gemini_api_key = saved_key;
+            app.settings.remember_api_key = true;
+        }
         DebugHooks::apply_settings(&preset, &mut app.settings);
         model::add_pdfs(&mut app.pdfs, preset.pdfs);
         if let Some(mode) = preset.mode {
@@ -116,8 +121,11 @@ impl App {
         let s = self.lang.strings();
         self.message = None;
         if cfg!(feature = "appstore") && self.out_dir.is_none() {
-            self.message = Some((ERROR, s.select_output_folder_first.into()));
-            return;
+            self.out_dir = pick_output_dir(s.choose_output_folder_title);
+            if self.out_dir.is_none() {
+                self.message = Some((ERROR, s.select_output_folder_first.into()));
+                return;
+            }
         }
         let lama_ready = self.ready(Purpose::Erase);
         let planned = model::plan_jobs(
@@ -427,19 +435,29 @@ impl App {
         });
     }
 
-    /// App Store 版：只有「下載項目」與使用者在面板裡選的資料夾可寫（沙盒）。
+    /// App Store 版：沙盒只能寫入使用者在面板裡選的資料夾。
     fn sandboxed_output_dir(&mut self, ui: &mut egui::Ui) {
         let s = self.lang.strings();
         ui.horizontal(|ui| {
             ui.label(s.save_to);
-            let shown = match &self.out_dir {
-                Some(dir) if model::is_downloads(dir) => s.downloads_folder.to_owned(),
-                Some(dir) => dir.display().to_string(),
-                None => s.not_selected.to_owned(),
+            let (shown, full, button) = match &self.out_dir {
+                Some(dir) => (
+                    display_name(dir),
+                    dir.display().to_string(),
+                    s.change_folder,
+                ),
+                None => (
+                    s.not_selected_ask_on_convert.to_owned(),
+                    String::new(),
+                    s.choose_folder,
+                ),
             };
-            ui.add(egui::Label::new(RichText::new(shown).monospace()).truncate());
-            if ui.button(s.change_folder).clicked() {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            let label = ui.add(egui::Label::new(shown).truncate());
+            if !full.is_empty() {
+                label.on_hover_text(full);
+            }
+            if ui.button(button).clicked() {
+                if let Some(dir) = pick_output_dir(s.choose_output_folder_title) {
                     self.out_dir = Some(dir);
                 }
             }
@@ -511,6 +529,67 @@ impl App {
                                 .desired_width(160.0),
                         );
                     });
+                    #[cfg(all(feature = "cloud", not(feature = "appstore")))]
+                    {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(s.cloud_heading).strong());
+                        ui.checkbox(&mut self.settings.cloud_refine, s.cloud_refine);
+                        if self.settings.cloud_refine {
+                            ui.indent("cloud-options", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("API Key");
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.settings.gemini_api_key,
+                                        )
+                                        .password(true)
+                                        .hint_text("AIza...")
+                                        .desired_width(220.0),
+                                    );
+                                    if resp.changed()
+                                        && self.settings.remember_api_key
+                                        && !self.settings.gemini_api_key.trim().is_empty()
+                                    {
+                                        let _ = n2p_cloud::save_key(&self.settings.gemini_api_key);
+                                    }
+                                });
+                                let remember_resp = ui.checkbox(
+                                    &mut self.settings.remember_api_key,
+                                    s.remember_api_key,
+                                );
+                                if remember_resp.changed() {
+                                    if self.settings.remember_api_key {
+                                        if !self.settings.gemini_api_key.trim().is_empty()
+                                            && let Err(err) =
+                                                n2p_cloud::save_key(&self.settings.gemini_api_key)
+                                        {
+                                            self.message = Some((
+                                                ERROR,
+                                                format!("{}{err}", s.save_key_failed),
+                                            ));
+                                        }
+                                    } else if let Err(err) = n2p_cloud::clear_saved_key() {
+                                        self.message =
+                                            Some((ERROR, format!("{}{err}", s.clear_key_failed)));
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(s.model_label);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.settings.gemini_model)
+                                            .hint_text("gemini-2.5-flash")
+                                            .desired_width(180.0),
+                                    );
+                                });
+                                ui.checkbox(&mut self.settings.cloud_inpaint, s.cloud_inpaint);
+                                if self.settings.gemini_api_key.trim().is_empty() {
+                                    ui.label(RichText::new(s.cloud_key_required).color(WARN));
+                                }
+                            });
+                        } else {
+                            self.settings.cloud_inpaint = false;
+                        }
+                    }
                 });
                 let lang = self.lang;
                 let s = lang.strings();
@@ -597,7 +676,12 @@ impl App {
                             if ui.small_button(s.open_file).clicked() {
                                 open_file(&row.job.out);
                             }
-                            if ui.small_button(s.reveal_in_finder).clicked() {
+                            let reveal_label = if cfg!(target_os = "windows") {
+                                s.reveal_in_explorer
+                            } else {
+                                s.reveal_in_finder
+                            };
+                            if ui.small_button(reveal_label).clicked() {
                                 reveal_in_finder(&row.job.out);
                             }
                         }
@@ -646,7 +730,7 @@ impl App {
                 let label = self.lang.start_conversion(count);
                 if ui
                     .add_enabled(
-                        count > 0 && !self.fetching,
+                        count > 0 && !self.fetching && !self.settings.cloud_missing_key(),
                         egui::Button::new(RichText::new(label).strong()),
                     )
                     .clicked()
@@ -684,12 +768,51 @@ fn file_name(path: &std::path::Path) -> String {
 
 /// 用 macOS 的 `open` 開檔或在 Finder 顯示。
 // 走 NSWorkspace 而不是啟動 `open` 子程序：App Sandbox 下子程序繼承沙盒，行為不可靠。
+fn pick_output_dir(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
+/// 檔案總管／Finder 顯示的資料夾名稱（例如「下載項目」），不露出含使用者名稱的完整路徑。
+#[cfg(target_os = "macos")]
+fn display_name(path: &std::path::Path) -> String {
+    let path = NSString::from_str(&path.to_string_lossy());
+    NSFileManager::defaultManager()
+        .displayNameAtPath(&path)
+        .to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(target_os = "macos")]
 fn open_file(path: &std::path::Path) {
     if let Some(url) = NSURL::from_file_path(path) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
 
+#[cfg(target_os = "windows")]
+fn open_file(path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn open_file(path: &std::path::Path) {
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+#[cfg(target_os = "macos")]
 fn reveal_in_finder(path: &std::path::Path) {
     if let Some(url) = NSURL::from_file_path(path) {
         NSWorkspace::sharedWorkspace()
@@ -697,21 +820,75 @@ fn reveal_in_finder(path: &std::path::Path) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn reveal_in_finder(path: &std::path::Path) {
+    let mut arg = std::ffi::OsString::from("/select,");
+    arg.push(path.as_os_str());
+    let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn reveal_in_finder(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+    }
+}
+
+/// 系統內建的日文與中文字型候選 (平台別)。
+fn cjk_font_candidates() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    if cfg!(target_os = "macos") {
+        (
+            vec![
+                PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
+                PathBuf::from("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+            ],
+            vec![
+                PathBuf::from("/System/Library/Fonts/Hiragino Sans GB.ttc"),
+                PathBuf::from("/System/Library/Fonts/STHeiti Medium.ttc"),
+                PathBuf::from("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+            ],
+        )
+    } else if cfg!(target_os = "windows") {
+        let sys_fonts = std::env::var_os("SystemRoot")
+            .filter(|v| !v.is_empty())
+            .map(|r| PathBuf::from(r).join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+        let mut zh = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let user_fonts = PathBuf::from(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts");
+            zh.push(user_fonts.join("NotoSansTC-Regular.ttf"));
+            zh.push(user_fonts.join("NotoSansTC-VariableFont_wght.ttf"));
+        }
+        zh.push(sys_fonts.join("NotoSansTC-Regular.ttf"));
+        zh.push(sys_fonts.join("msjh.ttc"));
+        zh.push(sys_fonts.join("msyh.ttc"));
+        zh.push(sys_fonts.join("yugothm.ttc"));
+        zh.push(sys_fonts.join("arialuni.ttf"));
+        let ja = vec![
+            sys_fonts.join("YuGothM.ttc"),
+            sys_fonts.join("meiryo.ttc"),
+            sys_fonts.join("msgothic.ttc"),
+        ];
+        (ja, zh)
+    } else {
+        let noto = vec![
+            PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            PathBuf::from("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
+        ];
+        (noto.clone(), noto)
+    }
+}
+
 /// egui 內建字型沒有中日韓字形。依介面語言優先順序載入系統內建字型，並保留備援字型以涵蓋全部六語字元。
 fn install_cjk_font(ctx: &egui::Context, lang: Language) {
-    const JA_CANDIDATES: &[&str] = &[
-        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    ];
-    const ZH_CANDIDATES: &[&str] = &[
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    ];
-    let groups: [&[&str]; 2] = if lang == Language::Ja {
-        [JA_CANDIDATES, ZH_CANDIDATES]
+    let (ja, zh) = cjk_font_candidates();
+    let groups: [Vec<PathBuf>; 2] = if lang == Language::Ja {
+        [ja, zh]
     } else {
-        [ZH_CANDIDATES, JA_CANDIDATES]
+        [zh, ja]
     };
 
     let mut fonts = egui::FontDefinitions::default();

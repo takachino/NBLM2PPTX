@@ -89,12 +89,51 @@ impl BlockKind {
     }
 }
 
+/// 文字書寫方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextDirection {
+    #[default]
+    Horizontal,
+    /// 東亞直排（由上到下、由右到左，對應 DrawingML `vert="eaVert"`）。
+    VerticalEa,
+}
+
+/// 段落水平對齊。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParagraphAlign {
+    #[default]
+    Auto,
+    Left,
+    Center,
+    Right,
+}
+
 /// 一行文字中的片段。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Span {
     pub text: Option<String>,
     /// 若這個 span 代表一張圖，這裡是來源路徑或 URL。
     pub image_path: Option<String>,
+    /// 這個 span 自身的邊界框（pt，選填）。
+    pub bbox: Option<BBox>,
+    /// 文字前景色 RGB（選填）。
+    pub color: Option<[u8; 3]>,
+    /// 文字螢光筆底色 RGB（選填）。
+    pub highlight: Option<[u8; 3]>,
+    /// 是否粗體（選填）。
+    pub bold: Option<bool>,
+    /// 是否斜體（選填）。
+    pub italic: Option<bool>,
+}
+
+impl Span {
+    /// 建立只含純文字的片段，其餘屬性為預設值。
+    pub fn text_only(s: impl Into<String>) -> Self {
+        Self {
+            text: Some(s.into()),
+            ..Default::default()
+        }
+    }
 }
 
 /// 一行。
@@ -107,6 +146,9 @@ pub struct Line {
     pub confidence_milli: Option<u16>,
     /// 回転補正前の OCR 観測の外接矩形 (pt)。
     pub observation_bbox: Option<BBox>,
+    pub align: ParagraphAlign,
+    pub bullet: Option<char>,
+    pub is_continuation: bool,
 }
 
 impl Line {
@@ -131,6 +173,8 @@ pub struct Block {
     pub lines: Vec<Line>,
     /// 順時針旋轉角度（千分之一度，例如 `-28_200` 代表 `-28.2°`）。
     pub rotation_mdeg: i32,
+    pub direction: TextDirection,
+    pub font_hint: Option<String>,
 }
 
 impl Block {
@@ -141,6 +185,8 @@ impl Block {
             text: String::new(),
             lines: Vec::new(),
             rotation_mdeg: 0,
+            direction: TextDirection::Horizontal,
+            font_hint: None,
         }
     }
 
@@ -158,12 +204,53 @@ impl Block {
     }
 }
 
+/// 容器幾何形狀種類（Track B 原生向量元件）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeGeom {
+    Rect,
+    RoundRect { adj: u32 },
+    RibbonTag,
+}
+
+/// 可重建成原生 PowerPoint AutoShape 的卡片／色塊容器。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerShape {
+    pub bbox: BBox,
+    pub geom: ShapeGeom,
+    pub fill_rgb: Option<[u8; 3]>,
+    pub stroke_rgb: Option<[u8; 3]>,
+    pub stroke_width_pt: f64,
+    pub name: String,
+}
+
+/// 原生表格單一儲存格內容與樣式。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableCellData {
+    pub text: String,
+    pub bold: bool,
+    pub color_rgb: [u8; 3],
+    pub fill_rgb: Option<[u8; 3]>,
+    pub align: ParagraphAlign,
+}
+
+/// 可重建成原生 PowerPoint 表格的結構區塊。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableBlock {
+    pub bbox: BBox,
+    pub col_widths_pt: Vec<f64>,
+    pub row_heights_pt: Vec<f64>,
+    pub rows: Vec<Vec<TableCellData>>,
+    pub border_rgb: Option<[u8; 3]>,
+}
+
 /// 一頁的版面。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LayoutPage {
     /// 頁面尺寸（pt）。
     pub size_pt: (f64, f64),
     pub blocks: Vec<Block>,
+    pub shapes: Vec<ContainerShape>,
+    pub tables: Vec<TableBlock>,
 }
 
 impl LayoutPage {
@@ -194,13 +281,48 @@ impl LayoutPage {
                         .lines
                         .iter()
                         .map(|l| Line {
-                            spans: l.spans.clone(),
+                            spans: l
+                                .spans
+                                .iter()
+                                .map(|s| Span {
+                                    bbox: s.bbox.map(|bb| bb.scale(factor)),
+                                    ..s.clone()
+                                })
+                                .collect(),
                             bbox: l.bbox.map(|bb| bb.scale(factor)),
                             confidence_milli: l.confidence_milli,
                             observation_bbox: l.observation_bbox.map(|bb| bb.scale(factor)),
+                            align: l.align,
+                            bullet: l.bullet,
+                            is_continuation: l.is_continuation,
                         })
                         .collect(),
                     rotation_mdeg: b.rotation_mdeg,
+                    direction: b.direction,
+                    font_hint: b.font_hint.clone(),
+                })
+                .collect(),
+            shapes: self
+                .shapes
+                .iter()
+                .map(|s| ContainerShape {
+                    bbox: s.bbox.scale(factor),
+                    geom: s.geom,
+                    fill_rgb: s.fill_rgb,
+                    stroke_rgb: s.stroke_rgb,
+                    stroke_width_pt: s.stroke_width_pt * factor,
+                    name: s.name.clone(),
+                })
+                .collect(),
+            tables: self
+                .tables
+                .iter()
+                .map(|t| TableBlock {
+                    bbox: t.bbox.scale(factor),
+                    col_widths_pt: t.col_widths_pt.iter().map(|w| w * factor).collect(),
+                    row_heights_pt: t.row_heights_pt.iter().map(|h| h * factor).collect(),
+                    rows: t.rows.clone(),
+                    border_rgb: t.border_rgb,
                 })
                 .collect(),
         }
@@ -231,13 +353,41 @@ impl LayoutPage {
                         .lines
                         .iter()
                         .map(|l| Line {
-                            spans: l.spans.clone(),
+                            spans: l
+                                .spans
+                                .iter()
+                                .map(|s| Span {
+                                    bbox: s.bbox.map(shift),
+                                    ..s.clone()
+                                })
+                                .collect(),
                             bbox: l.bbox.map(shift),
                             confidence_milli: l.confidence_milli,
                             observation_bbox: l.observation_bbox.map(shift),
+                            align: l.align,
+                            bullet: l.bullet,
+                            is_continuation: l.is_continuation,
                         })
                         .collect(),
                     rotation_mdeg: b.rotation_mdeg,
+                    direction: b.direction,
+                    font_hint: b.font_hint.clone(),
+                })
+                .collect(),
+            shapes: self
+                .shapes
+                .iter()
+                .map(|s| ContainerShape {
+                    bbox: shift(s.bbox),
+                    ..s.clone()
+                })
+                .collect(),
+            tables: self
+                .tables
+                .iter()
+                .map(|t| TableBlock {
+                    bbox: shift(t.bbox),
+                    ..t.clone()
                 })
                 .collect(),
         }
@@ -297,17 +447,7 @@ mod tests {
     #[test]
     fn line_text_joins_spans() {
         let line = Line {
-            spans: vec![
-                Span {
-                    text: Some("Hello ".into()),
-                    image_path: None,
-                },
-                Span {
-                    text: Some("world".into()),
-                    image_path: None,
-                },
-            ],
-            bbox: None,
+            spans: vec![Span::text_only("Hello "), Span::text_only("world")],
             ..Default::default()
         };
         assert_eq!(line.text(), "Hello world");
@@ -315,16 +455,81 @@ mod tests {
 
     #[test]
     fn scaling_and_shifting() {
+        let mut block = Block::new(BlockKind::Text, BBox::new(10, 10, 20, 20));
+        block.direction = TextDirection::VerticalEa;
+        block.font_hint = Some("Noto Sans TC".into());
+        block.lines.push(Line {
+            spans: vec![Span {
+                text: Some("hi".into()),
+                bbox: Some(BBox::new(10, 10, 15, 20)),
+                color: Some([255, 0, 0]),
+                highlight: Some([255, 255, 0]),
+                bold: Some(true),
+                italic: Some(false),
+                image_path: None,
+            }],
+            bbox: Some(BBox::new(10, 10, 20, 20)),
+            align: ParagraphAlign::Center,
+            bullet: Some('•'),
+            is_continuation: false,
+            ..Default::default()
+        });
         let page = LayoutPage {
             size_pt: (100.0, 50.0),
-            blocks: vec![Block::new(BlockKind::Text, BBox::new(10, 10, 20, 20))],
+            blocks: vec![block],
+            shapes: vec![ContainerShape {
+                bbox: BBox::new(5, 5, 45, 25),
+                geom: ShapeGeom::RoundRect { adj: 16667 },
+                fill_rgb: Some([240, 240, 240]),
+                stroke_rgb: Some([100, 100, 100]),
+                stroke_width_pt: 1.5,
+                name: "card_1".into(),
+            }],
+            tables: vec![TableBlock {
+                bbox: BBox::new(10, 30, 90, 48),
+                col_widths_pt: vec![40.0, 40.0],
+                row_heights_pt: vec![18.0],
+                rows: vec![vec![
+                    TableCellData {
+                        text: "A".into(),
+                        bold: true,
+                        color_rgb: [0, 0, 0],
+                        fill_rgb: Some([230, 230, 230]),
+                        align: ParagraphAlign::Left,
+                    },
+                    TableCellData {
+                        text: "B".into(),
+                        ..Default::default()
+                    },
+                ]],
+                border_rgb: Some([180, 180, 180]),
+            }],
         };
+
         let doubled = page.scaled(2.0);
         assert_eq!(doubled.size_pt, (200.0, 100.0));
         assert_eq!(doubled.blocks[0].bbox, BBox::new(20, 20, 40, 40));
+        assert_eq!(doubled.blocks[0].direction, TextDirection::VerticalEa);
+        assert_eq!(doubled.blocks[0].font_hint.as_deref(), Some("Noto Sans TC"));
+        assert_eq!(
+            doubled.blocks[0].lines[0].spans[0].bbox,
+            Some(BBox::new(20, 20, 30, 40))
+        );
+        assert_eq!(doubled.blocks[0].lines[0].bullet, Some('•'));
+        assert_eq!(doubled.shapes[0].bbox, BBox::new(10, 10, 90, 50));
+        assert_eq!(doubled.shapes[0].stroke_width_pt, 3.0);
+        assert_eq!(doubled.tables[0].bbox, BBox::new(20, 60, 180, 96));
+        assert_eq!(doubled.tables[0].col_widths_pt, vec![80.0, 80.0]);
+        assert_eq!(doubled.tables[0].row_heights_pt, vec![36.0]);
 
         let shifted = page.translated_x(5.0, 130.0);
         assert_eq!(shifted.blocks[0].bbox, BBox::new(15, 10, 25, 20));
+        assert_eq!(
+            shifted.blocks[0].lines[0].spans[0].bbox,
+            Some(BBox::new(15, 10, 20, 20))
+        );
+        assert_eq!(shifted.shapes[0].bbox, BBox::new(10, 5, 50, 25));
+        assert_eq!(shifted.tables[0].bbox, BBox::new(15, 30, 95, 48));
         assert_eq!(shifted.size_pt, (130.0, 50.0));
     }
 
@@ -340,6 +545,7 @@ mod tests {
         let page = LayoutPage {
             size_pt: (100.0, 50.0),
             blocks: vec![block],
+            ..Default::default()
         };
         let scaled = page.scaled(2.0);
         assert_eq!(scaled.blocks[0].lines[0].confidence_milli, Some(950));
@@ -353,5 +559,14 @@ mod tests {
             shifted.blocks[0].lines[0].observation_bbox,
             Some(BBox::new(14, 8, 47, 32))
         );
+    }
+
+    #[test]
+    fn defaults_and_block_new() {
+        assert_eq!(TextDirection::default(), TextDirection::Horizontal);
+        assert_eq!(ParagraphAlign::default(), ParagraphAlign::Auto);
+        let b = Block::new(BlockKind::Title, BBox::new(0, 0, 10, 10));
+        assert_eq!(b.direction, TextDirection::Horizontal);
+        assert_eq!(b.font_hint, None);
     }
 }

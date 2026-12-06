@@ -34,6 +34,15 @@ NBLM2PPTX for macOS（本目錄）採 MIT 授權（見 repo 根目錄 `LICENSE`�
 - 比較に使用するインストール済みフォントは読み取りのみで、フォントファイルの原本は同梱しない。
   LibreOffice の描画用 PDF に埋め込まれるサブセットは、実資料と一緒にローカル保存する。
 
+## upstream v0.2.0 で追加された依存
+
+- `vtracer` 0.6: <https://github.com/visioncortex/vtracer>、MIT または Apache-2.0。
+  切り出した平坦な図標を SVG に変換するために使用する。
+- `windows` 0.58: <https://github.com/microsoft/windows-rs>、MIT または Apache-2.0。
+  Windows 版で `Windows.Media.Ocr` を呼ぶためにのみ使用する。
+- `DirectML.dll`: `scripts/package-windows.sh` が `ort` の配布物に含まれる場合だけ Windows 版へ同梱する。
+  Microsoft の DirectML ライセンスに従う。macOS 版には含まれない。
+
 ## 執行期下載的模型（不隨原始碼或 app 散布）
 
 | 模型 | 下載來源 | 授權 |

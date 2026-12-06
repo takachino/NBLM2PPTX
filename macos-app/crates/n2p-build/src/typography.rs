@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ab_glyph::{Font, FontArc, FontVec, VariableFont};
 use n2p_core::{BBox, RgbImage};
-use n2p_ooxml::{TextBox, shape::TextRun};
+use n2p_ooxml::{TextBox, shape::EmphasisRun};
 
 #[derive(Clone, Copy)]
 struct GlyphMeasure {
@@ -464,11 +464,11 @@ impl FontCatalog {
                 .map(|(i, c)| i + c.len_utf8())
                 .unwrap();
             text_box.styled_runs = vec![
-                TextRun {
+                EmphasisRun {
                     text: text_box.text[..end].into(),
                     bold: true,
                 },
-                TextRun {
+                EmphasisRun {
                     text: text_box.text[end..].into(),
                     bold: false,
                 },

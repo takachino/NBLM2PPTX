@@ -10,16 +10,22 @@ rust-version.workspace = true
 name = "n2p"
 path = "src/main.rs"
 
+[features]
+# Gemini を使うクラウド機能。既定はローカル実行のみで、`--features cloud` で明示的に有効にする。
+default = []
+cloud = ["dep:n2p-cloud", "n2p-pipeline/cloud"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
 thiserror.workspace = true
 n2p-build = { path = "../n2p-build" }
+n2p-cloud = { path = "../n2p-cloud", optional = true }
 n2p-core = { path = "../n2p-core" }
 n2p-image = { path = "../n2p-image" }
 n2p-layout = { path = "../n2p-layout" }
 n2p-mineru = { path = "../n2p-mineru" }
 n2p-ooxml = { path = "../n2p-ooxml" }
 n2p-pdf = { path = "../n2p-pdf" }
-n2p-pipeline = { path = "../n2p-pipeline" }
+n2p-pipeline = { path = "../n2p-pipeline", default-features = false }
 n2p-vision = { path = "../n2p-vision" }
