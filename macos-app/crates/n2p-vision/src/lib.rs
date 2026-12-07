@@ -533,7 +533,11 @@ impl VisionDocument {
             let total = observations.len();
             let kept: Vec<Observation> = observations
                 .into_iter()
-                .filter(|o| o.confidence >= config.min_confidence && !o.text.trim().is_empty())
+                .filter(|o| {
+                    o.confidence >= config.min_confidence
+                        && !o.text.trim().is_empty()
+                        && reads_upright(o)
+                })
                 .collect();
             dropped.push(total - kept.len());
 
@@ -625,6 +629,19 @@ fn norm_to_px(value: f64, scale: f64, round_up: bool) -> i64 {
 ///
 /// 當文字傾斜 ≥ 3° 時，`boundingBox` 的軸對齊高度會包含 `行寬 × sin(θ)`，導致字高被高估 3～4 倍；
 /// 此處改由頂點向量求得真實基線長與字高，讓字級估算與旋轉文字框幾何維持精確。
+/// Vision occasionally reads small slide text upside down at some
+/// resolutions and returns mirrored garbage with ~180 degree corners.
+/// NotebookLM slides do not contain upside-down text, so such lines stay
+/// in the background image instead of becoming editable text.
+fn reads_upright(observation: &Observation) -> bool {
+    let Some([tl, tr, br, bl]) = observation.corners_norm else {
+        return true;
+    };
+    let vx = (tr.0 - tl.0) + (br.0 - bl.0);
+    let vy = (tr.1 - tl.1) + (br.1 - bl.1);
+    vy.atan2(vx).to_degrees().abs() <= 135.0
+}
+
 fn oriented_line_metrics(observation: &Observation, size_pt: (f64, f64)) -> (BBox, i32) {
     let (x, y, w, h) = observation.bbox_norm;
     let axis_bbox = BBox::new(
@@ -1379,6 +1396,21 @@ mod tests {
             retry_outcome: None,
             char_boxes_norm: Vec::new(),
         }
+    }
+
+    #[test]
+    fn upside_down_observations_are_not_editable_text() {
+        let with_corners = |corners| Observation {
+            corners_norm: Some(corners),
+            ..obs("x", 0.1, 0.1, 0.4, 0.05)
+        };
+        let upright = with_corners([(0.1, 0.1), (0.5, 0.1), (0.5, 0.15), (0.1, 0.15)]);
+        let tilted = with_corners([(0.1, 0.1), (0.5, 0.13), (0.5, 0.18), (0.1, 0.15)]);
+        let flipped = with_corners([(0.5, 0.15), (0.1, 0.15), (0.1, 0.1), (0.5, 0.1)]);
+        assert!(reads_upright(&obs("x", 0.1, 0.1, 0.4, 0.05)));
+        assert!(reads_upright(&upright));
+        assert!(reads_upright(&tilted));
+        assert!(!reads_upright(&flipped), "180 度で読んだ行は誤認識");
     }
 
     #[test]

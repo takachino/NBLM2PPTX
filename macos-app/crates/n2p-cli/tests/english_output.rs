@@ -320,3 +320,15 @@ fn malformed_layout_errors_reach_the_cli_in_english() {
     assert!(error.contains("pdf_info"));
     assert!(error.is_ascii(), "{error}");
 }
+
+#[test]
+fn convert_defaults_to_225_dpi_like_the_pipeline() {
+    let output = Sandbox::new().run(&["convert", "--help"]);
+    let help = stdout(&output);
+    let dpi = help
+        .split("--dpi <DPI>")
+        .nth(1)
+        .and_then(|rest| rest.split("--").next())
+        .unwrap();
+    assert!(dpi.contains("[default: 225]"), "{dpi}");
+}

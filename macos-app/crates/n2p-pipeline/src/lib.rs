@@ -529,6 +529,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[test]
+    fn default_dpi_matches_the_cli_default() {
+        assert_eq!(ConvertOptions::default().dpi, 225.0);
+    }
+
     fn example_pdf() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/floyd.pdf")
     }
