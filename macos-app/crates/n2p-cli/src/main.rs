@@ -24,7 +24,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Convert a PDF to an editable PPTX
-    Convert(ConvertArgs),
+    Convert(Box<ConvertArgs>),
     /// Show PDF page count and dimensions
     Info(InfoArgs),
     /// List available watermark removal methods
@@ -98,7 +98,7 @@ struct ConvertArgs {
     output: Option<PathBuf>,
 
     /// Rasterization DPI
-    #[arg(long, default_value_t = 150.0)]
+    #[arg(long, default_value_t = 225.0)]
     dpi: f64,
 
     /// Keep the NotebookLM watermark
@@ -149,6 +149,34 @@ struct ConvertArgs {
     /// photos or gradients require the SAM model from `n2p models fetch`
     #[arg(long)]
     extract_objects: bool,
+
+    /// Disable SVG vectorization of extracted objects (embed transparent PNGs only)
+    #[arg(long)]
+    no_vectorize: bool,
+
+    /// Disable native card groups and native table reconstruction
+    #[arg(long)]
+    no_containers: bool,
+
+    /// Refine OCR with Gemini (fix typos, vertical text and tables; requires your own API key)
+    #[cfg(feature = "cloud")]
+    #[arg(long)]
+    cloud_refine: bool,
+
+    /// Erase text on complex backgrounds with Gemini generative inpainting (requires your own API key)
+    #[cfg(feature = "cloud")]
+    #[arg(long)]
+    cloud_inpaint: bool,
+
+    /// Gemini API key (defaults to `GEMINI_API_KEY` or the locally saved key)
+    #[cfg(feature = "cloud")]
+    #[arg(long, value_name = "KEY")]
+    gemini_key: Option<String>,
+
+    /// Gemini model for OCR refinement
+    #[cfg(feature = "cloud")]
+    #[arg(long, value_name = "MODEL", default_value = "gemini-2.5-flash")]
+    gemini_model: String,
 
     /// Keep the full rasterized background resolution (larger but clearer files)
     #[arg(long)]
@@ -201,7 +229,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
-        Command::Convert(args) => convert(args),
+        Command::Convert(args) => convert(*args),
         Command::Info(args) => info(args),
         Command::Methods => {
             methods();
@@ -293,6 +321,33 @@ fn convert(args: ConvertArgs) -> anyhow::Result<()> {
         }
     };
 
+    #[cfg(feature = "cloud")]
+    let cloud = if args.cloud_refine || args.cloud_inpaint {
+        let key = args
+            .gemini_key
+            .clone()
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| {
+                std::env::var("GEMINI_API_KEY")
+                    .ok()
+                    .filter(|k| !k.trim().is_empty())
+            })
+            .or_else(n2p_cloud::load_saved_key)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "`--cloud-refine` / `--cloud-inpaint` require `--gemini-key <KEY>` or the `GEMINI_API_KEY` environment variable"
+                )
+            })?;
+        let mut cfg = n2p_cloud::CloudConfig::new(key);
+        if !args.gemini_model.trim().is_empty() {
+            cfg.text_model = args.gemini_model.trim().to_owned();
+        }
+        cfg.use_generative_inpaint = args.cloud_inpaint;
+        Some(cfg)
+    } else {
+        None
+    };
+
     let options = ConvertOptions {
         dpi: args.dpi,
         inpaint: !args.no_inpaint,
@@ -305,6 +360,8 @@ fn convert(args: ConvertArgs) -> anyhow::Result<()> {
             widescreen: args.widescreen,
             text_autofit: args.autofit,
             extract_objects: args.extract_objects,
+            vectorize_objects: !args.no_vectorize,
+            extract_containers: !args.no_containers,
             text_mode: match args.text_mode {
                 TextModeArg::Erase => n2p_build::TextMode::Erase,
                 TextModeArg::Cover => n2p_build::TextMode::Cover,
@@ -339,6 +396,8 @@ fn convert(args: ConvertArgs) -> anyhow::Result<()> {
             .map(n2p_pipeline::parse_page_range)
             .transpose()?,
         work_dir: args.work_dir.clone(),
+        #[cfg(feature = "cloud")]
+        cloud,
     };
 
     println!("Input: {}", args.input.display());

@@ -9,10 +9,12 @@ fn block(text: &str, bbox: BBox) -> Block {
         spans: vec![Span {
             text: Some(text.to_owned()),
             image_path: None,
+            ..Default::default()
         }],
         bbox: Some(bbox),
         confidence_milli: Some(1000),
         observation_bbox: Some(bbox),
+        ..Default::default()
     }];
     block
 }
@@ -114,6 +116,7 @@ fn convert_with_options(
     let layout = LayoutPage {
         size_pt: (960.0, 540.0),
         blocks,
+        ..Default::default()
     };
     let (deck, _) = build_deck(
         &[PageInput {
@@ -499,6 +502,7 @@ fn an_adjacent_graphic_does_not_shrink_a_rotated_text_frame() {
     let layout = LayoutPage {
         size_pt: (960.0, 540.0),
         blocks: vec![label],
+        ..Default::default()
     };
     let build = |image: &RgbImage| {
         build_deck(

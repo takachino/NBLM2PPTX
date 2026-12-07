@@ -634,6 +634,7 @@ fn line_fragment(
         line.spans = vec![n2p_layout::Span {
             text: Some(text),
             image_path: None,
+            ..Default::default()
         }];
         line.bbox = Some(bbox);
     }

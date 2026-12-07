@@ -94,7 +94,7 @@ pub(crate) fn save_ocr(
     document: &VisionDocument,
     config: &VisionConfig,
 ) -> Result<()> {
-    for (page, observations) in selected.iter().zip(document.observations()) {
+    for (page, observations) in selected.iter().zip(document.raw_observations()) {
         let dir = page_dir(root, *page);
         std::fs::create_dir_all(&dir)?;
         write_json(

@@ -1,6 +1,6 @@
 use n2p_ooxml::{
     NewlineMode, Rect, TextBox,
-    shape::TextRun,
+    shape::EmphasisRun,
     xml::{Element, Node},
 };
 fn content(e: &Element) -> String {
@@ -25,11 +25,11 @@ fn mixed_emphasis_keeps_every_character_and_explicitly_resets_bold() {
     )
     .bold(true);
     box_info.styled_runs = vec![
-        TextRun {
+        EmphasisRun {
             text: "見出し：".into(),
             bold: true,
         },
-        TextRun {
+        EmphasisRun {
             text: "通常の説明".into(),
             bold: false,
         },
@@ -51,7 +51,7 @@ fn mixed_emphasis_keeps_every_character_and_explicitly_resets_bold() {
 #[test]
 fn stale_run_text_falls_back_without_losing_edits() {
     let mut text = TextBox::new("edited", "修正後", Rect::ltrb(0.0, 0.0, 100.0, 40.0));
-    text.styled_runs = vec![TextRun {
+    text.styled_runs = vec![EmphasisRun {
         text: "修正前".into(),
         bold: true,
     }];
@@ -69,11 +69,11 @@ fn mixed_runs_preserve_line_breaks_and_paragraphs() {
         let mut text =
             TextBox::new("lines", "太字\n通常", Rect::ltrb(0.0, 0.0, 100.0, 80.0)).newline(mode);
         text.styled_runs = vec![
-            TextRun {
+            EmphasisRun {
                 text: "太字\n".into(),
                 bold: true,
             },
-            TextRun {
+            EmphasisRun {
                 text: "通常".into(),
                 bold: false,
             },
