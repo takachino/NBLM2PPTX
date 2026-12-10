@@ -26,6 +26,11 @@ NBLM2PPTX for macOS（本目錄）採 MIT 授權（見 repo 根目錄 `LICENSE`�
 - インストール済みフォントの字形をローカルで描画し、原稿の筆画と比較するために使用する。
   OS やアプリに付属するフォントファイルは読み取りのみで、ソースや生成 PPTX へ埋め込まない。
 
+## クラウドモード用ライブラリ
+
+- `security-framework` 3.7: <https://github.com/kornelski/rust-security-framework>、Apache-2.0 または MIT。
+- 任意のクラウドモード(`cloud` feature)で、Gemini API キーを macOS のキーチェーンへ保存するために使用する。
+
 ## 比較資料を作る開発用ライブラリ
 
 - Pillow 13.0.0: [公式サイトのライセンス説明](https://pillow.readthedocs.io/en/stable/about.html#license)、MIT-CMU。

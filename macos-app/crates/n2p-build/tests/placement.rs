@@ -45,6 +45,7 @@ fn text_frames(block: Block) -> Vec<(n2p_ooxml::slide::TextBoxInfo, f64)> {
         &[PageInput {
             image: &image,
             layout: &layout,
+            scene: None,
         }],
         &BuildOptions {
             erase_background_regions: false,

@@ -13,6 +13,7 @@
 
 mod compare;
 mod manifest;
+mod nb3_eval;
 mod powerpoint;
 mod quality;
 mod soffice;
@@ -46,6 +47,8 @@ enum Command {
         #[arg(long)]
         report: PathBuf,
     },
+    /// NB3 圖層模式去留判定指標（像素差、文字 F1、字級誤差、物件數）
+    Nb3Eval(nb3_eval::Nb3EvalArgs),
 }
 
 #[derive(Debug, Args)]
@@ -117,6 +120,7 @@ fn run(cli: Cli) -> Result<usize> {
         Command::Compat(args) => compat(args),
         Command::VisualDiff(args) => visual_diff(args),
         Command::QualityEval { config, report } => quality::run(&config, &report),
+        Command::Nb3Eval(args) => nb3_eval::run(args),
     }
 }
 

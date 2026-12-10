@@ -225,6 +225,33 @@ pub fn pick_from_for(script: CjkScript, files: &[String]) -> Option<&'static str
         .find_map(|table| pick_in_table(table, files))
 }
 
+/// 字型家族是否已安裝（以檔名判斷）。
+///
+/// 候選字型（繁中・日文・簡中の各表）用它們的關鍵字；其他家族比對「只留英數字後」的檔名開頭，
+/// 例如 `Inter` 對到 `Inter-Regular.ttf`。非 ASCII 的家族名稱一律視為未安裝。
+pub fn family_installed(files: &[String], family: &str) -> bool {
+    let key: String = family
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if key.is_empty() {
+        return false;
+    }
+    let tokens = [CANDIDATES, CANDIDATES_JP, CANDIDATES_SC]
+        .into_iter()
+        .flatten()
+        .find(|(name, _)| name.eq_ignore_ascii_case(family))
+        .map_or(&[][..], |(_, tokens)| *tokens);
+    files.iter().any(|file| {
+        let compact: String = file.chars().filter(char::is_ascii_alphanumeric).collect();
+        compact.starts_with(&key)
+            || tokens
+                .iter()
+                .any(|token| file.replace([' ', '_'], "").contains(token))
+    })
+}
+
 /// 挑選目前系統可用的東亞字型。
 pub fn pick_east_asian() -> Option<&'static str> {
     pick_from(&installed_files())
@@ -342,5 +369,27 @@ mod tests {
         if let Some(family) = picked {
             assert!(listing.iter().any(|(f, ok)| *f == family && *ok));
         }
+    }
+
+    #[test]
+    fn family_installed_matches_filename_prefix_or_candidate_tokens() {
+        let f = files(&[
+            "Inter-Regular.ttf",
+            "NotoSansCJKtc-Regular.otf",
+            "Arial.ttf",
+        ]);
+        assert!(family_installed(&f, "Inter"));
+        assert!(family_installed(&f, "Noto Sans TC"));
+        assert!(family_installed(&f, "arial"));
+        assert!(!family_installed(&f, "Roboto"));
+        assert!(!family_installed(&f, "思源黑體"));
+    }
+
+    #[test]
+    fn family_installed_also_knows_japanese_candidates() {
+        let f = files(&["YuGothR.ttc", "meiryo.ttc"]);
+        assert!(family_installed(&f, "Yu Gothic"));
+        assert!(family_installed(&f, "Meiryo"));
+        assert!(!family_installed(&f, "Roboto"));
     }
 }

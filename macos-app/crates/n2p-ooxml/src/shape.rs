@@ -217,6 +217,8 @@ pub struct TextBox {
     pub vertical: bool,
     /// 富文本段落；非空時優先於 `text` / `newline`。
     pub rich_paragraphs: Vec<RichParagraph>,
+    /// 字距（pt），寫入每個 run 的 `spc`。0 時不輸出。
+    pub letter_spacing_pt: f64,
 }
 
 impl Default for TextBox {
@@ -244,6 +246,7 @@ impl Default for TextBox {
             styled_runs: Vec::new(),
             vertical: false,
             rich_paragraphs: Vec::new(),
+            letter_spacing_pt: 0.0,
         }
     }
 }
@@ -507,6 +510,7 @@ impl TextBox {
             r_pr.set_attr("i", "1");
         }
         r_pr.set_attr("dirty", "1");
+        self.set_spacing(&mut r_pr);
 
         // Strict ECMA-376 CT_TextCharacterProperties order:
         // solidFill -> highlight (optional) -> latin -> ea (optional)
@@ -548,6 +552,14 @@ impl TextBox {
             }
         }
         paragraph
+    }
+
+    /// 字距寫成 `spc`（百分之一點）。
+    fn set_spacing(&self, r_pr: &mut Element) {
+        let spc = (self.letter_spacing_pt * 100.0).round() as i64;
+        if spc != 0 {
+            r_pr.set_attr("spc", spc.to_string());
+        }
     }
 
     fn build_run(&self, text: &str) -> Element {
@@ -603,6 +615,7 @@ impl TextBox {
         if self.bold || bold.is_some() {
             r_pr.set_attr("b", if bold.unwrap_or(self.bold) { "1" } else { "0" });
         }
+        self.set_spacing(&mut r_pr);
         let r_pr = r_pr
             .child(Element::new("a:solidFill").child({
                 let color = Element::new("a:srgbClr").attr(

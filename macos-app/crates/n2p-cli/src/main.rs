@@ -51,6 +51,16 @@ enum ModelsAction {
     Status,
 }
 
+/// Granularity of NB3 cloud layering.
+#[cfg(feature = "cloud")]
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CloudLayersArg {
+    /// Generic prompt
+    Standard,
+    /// List the elements with a text model first, then ask for each one by name
+    Fine,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum TextModeArg {
     /// Erase original text strokes from the background, then add text boxes (default)
@@ -150,6 +160,10 @@ struct ConvertArgs {
     #[arg(long)]
     extract_objects: bool,
 
+    /// (Development) NB3 layer scene directory: page N reads `pN.svg`; requires `--extract-objects`
+    #[arg(long, hide = true)]
+    nb3_svg_dir: Option<PathBuf>,
+
     /// Disable SVG vectorization of extracted objects (embed transparent PNGs only)
     #[arg(long)]
     no_vectorize: bool,
@@ -168,14 +182,21 @@ struct ConvertArgs {
     #[arg(long)]
     cloud_inpaint: bool,
 
-    /// Gemini API key (defaults to `GEMINI_API_KEY` or the locally saved key)
+    /// Gemini API key (discouraged: it stays in the shell history and process list; not accepted
+    /// with `--cloud-layers`). Defaults to `GEMINI_API_KEY` or the locally saved key
     #[cfg(feature = "cloud")]
     #[arg(long, value_name = "KEY")]
     gemini_key: Option<String>,
 
-    /// Gemini model for OCR refinement
+    /// Split every page into editable layers with Gemini Nano Banana 3 (needs your own API key and
+    /// `--extract-objects`; billed per page, responses are cached locally for 7 days)
     #[cfg(feature = "cloud")]
-    #[arg(long, value_name = "MODEL", default_value = "gemini-2.5-flash")]
+    #[arg(long, value_name = "MODE")]
+    cloud_layers: Option<CloudLayersArg>,
+
+    /// Gemini text model (OCR refinement and the element-list prescan of detailed layering)
+    #[cfg(feature = "cloud")]
+    #[arg(long, value_name = "MODEL", default_value = n2p_cloud::DEFAULT_TEXT_MODEL)]
     gemini_model: String,
 
     /// Keep the full rasterized background resolution (larger but clearer files)
@@ -242,6 +263,39 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Models(args) => models(args),
     }
+}
+
+/// Key sources in order: `--gemini-key`, the `GEMINI_API_KEY` environment variable, the locally
+/// saved key. `for_layers` (`--cloud-layers`) rejects `--gemini-key`; other features accept it with a warning.
+#[cfg(feature = "cloud")]
+fn resolve_key(
+    flag: Option<&str>,
+    env: Option<String>,
+    saved: impl FnOnce() -> Option<String>,
+    feature: &str,
+    for_layers: bool,
+) -> anyhow::Result<String> {
+    if let Some(key) = flag.map(str::trim).filter(|k| !k.is_empty()) {
+        if for_layers {
+            anyhow::bail!(
+                "`--cloud-layers` does not accept `--gemini-key` because the key would stay in the \
+                 shell history and process list. Use the GEMINI_API_KEY environment variable or \
+                 save the key in the app."
+            );
+        }
+        eprintln!(
+            "Warning: `--gemini-key` leaves the key in the shell history and process list; prefer the GEMINI_API_KEY environment variable."
+        );
+        return Ok(key.to_owned());
+    }
+    if let Some(key) = env.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        return Ok(key.to_owned());
+    }
+    saved().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{feature} needs an API key: set the GEMINI_API_KEY environment variable or save the key in the app."
+        )
+    })
 }
 
 fn models(args: ModelsArgs) -> anyhow::Result<()> {
@@ -322,30 +376,55 @@ fn convert(args: ConvertArgs) -> anyhow::Result<()> {
     };
 
     #[cfg(feature = "cloud")]
+    let gemini_key = |feature: &str, for_layers: bool| {
+        resolve_key(
+            args.gemini_key.as_deref(),
+            std::env::var("GEMINI_API_KEY").ok(),
+            n2p_cloud::load_saved_key,
+            feature,
+            for_layers,
+        )
+    };
+    #[cfg(feature = "cloud")]
+    let text_model = match args.gemini_model.trim() {
+        "" => n2p_cloud::DEFAULT_TEXT_MODEL.to_owned(),
+        model => model.to_owned(),
+    };
+
+    #[cfg(feature = "cloud")]
     let cloud = if args.cloud_refine || args.cloud_inpaint {
-        let key = args
-            .gemini_key
-            .clone()
-            .filter(|k| !k.trim().is_empty())
-            .or_else(|| {
-                std::env::var("GEMINI_API_KEY")
-                    .ok()
-                    .filter(|k| !k.trim().is_empty())
-            })
-            .or_else(n2p_cloud::load_saved_key)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "`--cloud-refine` / `--cloud-inpaint` require `--gemini-key <KEY>` or the `GEMINI_API_KEY` environment variable"
-                )
-            })?;
-        let mut cfg = n2p_cloud::CloudConfig::new(key);
-        if !args.gemini_model.trim().is_empty() {
-            cfg.text_model = args.gemini_model.trim().to_owned();
-        }
+        let mut cfg = n2p_cloud::CloudConfig::new(
+            gemini_key("`--cloud-refine` / `--cloud-inpaint`", false)?,
+            n2p_cloud::Consent::from_command_line_flag(),
+        );
+        cfg.text_model = text_model.clone();
         cfg.use_generative_inpaint = args.cloud_inpaint;
         Some(cfg)
     } else {
         None
+    };
+
+    #[cfg(feature = "cloud")]
+    let cloud_layers = match args.cloud_layers {
+        None => None,
+        Some(_) if !args.extract_objects => {
+            anyhow::bail!("`--cloud-layers` requires `--extract-objects`")
+        }
+        Some(mode) => Some(n2p_pipeline::CloudLayers {
+            // Passing `--cloud-layers` explicitly counts as consent to send page images to Google
+            config: n2p_cloud::LayersConfig::new(
+                match mode {
+                    CloudLayersArg::Standard => n2p_cloud::LayersMode::Standard,
+                    CloudLayersArg::Fine => n2p_cloud::LayersMode::Fine,
+                },
+                n2p_cloud::default_cache_dir().ok_or_else(|| {
+                    anyhow::anyhow!("cannot find the cloud cache folder (HOME is not set)")
+                })?,
+                n2p_cloud::Consent::from_command_line_flag(),
+            ),
+            api_key: gemini_key("`--cloud-layers`", true)?,
+            text_model: text_model.clone(),
+        }),
     };
 
     let options = ConvertOptions {
@@ -398,10 +477,23 @@ fn convert(args: ConvertArgs) -> anyhow::Result<()> {
         work_dir: args.work_dir.clone(),
         #[cfg(feature = "cloud")]
         cloud,
+        nb3_svg_dir: args.nb3_svg_dir.clone(),
+        #[cfg(feature = "cloud")]
+        cloud_layers,
     };
 
     println!("Input: {}", args.input.display());
-    let report = n2p_pipeline::convert(&args.input, &output, &options)?;
+    let report =
+        n2p_pipeline::convert_with_progress(&args.input, &output, &options, &mut |progress| {
+            if let n2p_pipeline::Progress::Layers { page, total, state } = progress {
+                println!(
+                    "  NB3 layering {}/{total}: {}",
+                    page + 1,
+                    layers_state_label(state)
+                );
+            }
+            true
+        })?;
 
     println!("Output: {}", output.display());
     println!("  Pages         {}", report.pages);
@@ -411,7 +503,37 @@ fn convert(args: ConvertArgs) -> anyhow::Result<()> {
     println!("  Pictures      {}", report.pictures);
     println!("  Cleaned pages {}", report.watermarks_removed);
     println!("  File size     {} bytes", report.output_bytes);
+    if let Some(nb3) = &report.nb3 {
+        println!("  NB3 pages     {:?}", nb3.nb3_pages);
+        for (page, reason) in &nb3.fallbacks {
+            println!("  Local fallback p{page}: {reason}");
+        }
+        #[cfg(feature = "cloud")]
+        if options.cloud_layers.is_some() {
+            println!(
+                "  Tokens        input {}, image {}, other {}",
+                nb3.prompt_tokens, nb3.image_tokens, nb3.other_tokens
+            );
+            if nb3.prescan_input_tokens + nb3.prescan_output_tokens > 0 {
+                println!(
+                    "  Prescan       input {}, output {} ({text_model})",
+                    nb3.prescan_input_tokens, nb3.prescan_output_tokens
+                );
+            }
+        }
+    }
     Ok(())
+}
+
+fn layers_state_label(state: n2p_pipeline::LayersState) -> &'static str {
+    use n2p_pipeline::LayersState;
+    match state {
+        LayersState::Uploading => "uploading",
+        LayersState::Waiting => "waiting for the response",
+        LayersState::Cached => "using the cache",
+        LayersState::Done => "done",
+        LayersState::Fallback => "falling back to local processing",
+    }
 }
 
 fn info(args: InfoArgs) -> anyhow::Result<()> {
@@ -506,4 +628,34 @@ fn vision_config(langs: &str) -> anyhow::Result<VisionConfig> {
         languages,
         ..Default::default()
     })
+}
+
+#[cfg(all(test, feature = "cloud"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_refuse_the_key_flag() {
+        let error = resolve_key(Some("k"), None, || None, "`--cloud-layers`", true).unwrap_err();
+        assert!(error.to_string().contains("GEMINI_API_KEY"), "{error}");
+    }
+
+    #[test]
+    fn env_key_wins_over_saved_key() {
+        let key = resolve_key(
+            None,
+            Some("e".into()),
+            || panic!("the saved key must not be read when the environment variable is set"),
+            "`--cloud-layers`",
+            true,
+        )
+        .unwrap();
+        assert_eq!(key, "e");
+    }
+
+    #[test]
+    fn missing_key_message_does_not_recommend_the_flag() {
+        let error = resolve_key(None, None, || None, "`--cloud-refine`", false).unwrap_err();
+        assert!(!error.to_string().contains("--gemini-key"), "{error}");
+    }
 }
