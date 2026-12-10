@@ -13,6 +13,7 @@ cloud = ["dep:n2p-cloud"]
 
 [dependencies]
 thiserror.workspace = true
+image.workspace = true
 n2p-build = { path = "../n2p-build" }
 n2p-cloud = { path = "../n2p-cloud", optional = true }
 n2p-core = { path = "../n2p-core" }
@@ -21,5 +22,6 @@ n2p-layout = { path = "../n2p-layout" }
 n2p-mineru = { path = "../n2p-mineru" }
 n2p-ooxml = { path = "../n2p-ooxml" }
 n2p-pdf = { path = "../n2p-pdf" }
+n2p-svgscene = { path = "../n2p-svgscene" }
 n2p-vision = { path = "../n2p-vision" }
 serde_json.workspace = true

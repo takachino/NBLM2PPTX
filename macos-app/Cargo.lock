@@ -2365,7 +2365,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-build"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "image 0.25.9",
@@ -2373,13 +2373,15 @@ dependencies = [
  "n2p-image",
  "n2p-layout",
  "n2p-ooxml",
+ "n2p-svgscene",
  "serde",
+ "strsim 0.11.1",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "n2p-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap 4.6.7",
@@ -2398,12 +2400,13 @@ dependencies = [
 
 [[package]]
 name = "n2p-cloud"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image 0.25.9",
  "n2p-core",
  "n2p-image",
  "n2p-vision",
+ "security-framework",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2411,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
@@ -2419,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "n2p-build",
@@ -2437,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-image"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image 0.25.9",
  "n2p-core",
@@ -2451,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-layout"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "n2p-core",
  "serde",
@@ -2460,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-mineru"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "n2p-core",
  "n2p-layout",
@@ -2471,7 +2474,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-ooxml"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "quick-xml 0.42.0",
  "thiserror 2.0.21",
@@ -2480,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "n2p-pdf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hayro",
  "image 0.25.9",
@@ -2492,8 +2495,9 @@ dependencies = [
 
 [[package]]
 name = "n2p-pipeline"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "image 0.25.9",
  "n2p-build",
  "n2p-cloud",
  "n2p-core",
@@ -2502,14 +2506,25 @@ dependencies = [
  "n2p-mineru",
  "n2p-ooxml",
  "n2p-pdf",
+ "n2p-svgscene",
  "n2p-vision",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "n2p-svgscene"
+version = "0.3.0"
+dependencies = [
+ "image 0.25.9",
+ "n2p-core",
+ "quick-xml 0.42.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "n2p-vision"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2 0.6.2",
  "image 0.25.9",
@@ -5471,16 +5486,19 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap 4.6.7",
+ "image 0.25.9",
  "n2p-core",
  "n2p-ooxml",
  "n2p-pdf",
  "n2p-pipeline",
+ "n2p-vision",
  "serde",
  "serde_json",
+ "strsim 0.11.1",
 ]
 
 [[package]]

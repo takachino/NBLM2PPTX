@@ -122,6 +122,7 @@ fn convert_with_options(
         &[PageInput {
             layout: &layout,
             image,
+            scene: None,
         }],
         &options,
     )
@@ -509,6 +510,7 @@ fn an_adjacent_graphic_does_not_shrink_a_rotated_text_frame() {
             &[PageInput {
                 layout: &layout,
                 image,
+                scene: None,
             }],
             &BuildOptions::default(),
         )

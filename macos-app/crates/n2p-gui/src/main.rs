@@ -10,6 +10,7 @@ mod activity;
 mod app;
 mod debug;
 mod i18n;
+mod i18n_cloud;
 mod model;
 mod worker;
 

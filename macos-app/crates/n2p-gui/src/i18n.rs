@@ -397,46 +397,6 @@ pub struct Strings {
     pub choose_folder: &'static str,
     pub reveal_in_explorer: &'static str,
     pub choose_output_folder_title: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub cloud_heading: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub cloud_refine: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub remember_api_key: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub save_key_failed: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub clear_key_failed: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub model_label: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub cloud_inpaint: &'static str,
-    #[cfg_attr(
-        not(all(feature = "cloud", not(feature = "appstore"))),
-        allow(dead_code)
-    )]
-    pub cloud_key_required: &'static str,
     pub nothing_to_convert: &'static str,
     pub cancel: &'static str,
     pub cancelling: &'static str,
@@ -512,14 +472,6 @@ const ZH_TW: Strings = Strings {
     choose_folder: "選擇…",
     reveal_in_explorer: "在檔案總管顯示",
     choose_output_folder_title: "選擇輸出資料夾",
-    cloud_heading: "雲端極致模式（選配，自備 API Key）",
-    cloud_refine: "啟用 Gemini 雲端語意精修（校對錯字、補齊直書與表格）",
-    remember_api_key: "記住金鑰（僅存本機）",
-    save_key_failed: "儲存金鑰失敗：",
-    clear_key_failed: "清除金鑰失敗：",
-    model_label: "模型",
-    cloud_inpaint: "複雜背景使用 Gemini 局部無痕去字",
-    cloud_key_required: "請輸入 Gemini API Key，否則無法開始雲端轉換。",
     nothing_to_convert: "沒有需要轉換的檔案。",
     cancel: "取消",
     cancelling: "取消中…（目前這頁做完後停止）",
@@ -595,14 +547,6 @@ const ZH_CN: Strings = Strings {
     choose_folder: "选择…",
     reveal_in_explorer: "在文件资源管理器中显示",
     choose_output_folder_title: "选择输出文件夹",
-    cloud_heading: "云端极致模式（选配，自备 API Key）",
-    cloud_refine: "启用 Gemini 云端语义精修（校对错字、补齐竖排与表格）",
-    remember_api_key: "记住密钥（仅存本机）",
-    save_key_failed: "保存密钥失败：",
-    clear_key_failed: "清除密钥失败：",
-    model_label: "模型",
-    cloud_inpaint: "复杂背景使用 Gemini 局部无痕去字",
-    cloud_key_required: "请输入 Gemini API Key，否则无法开始云端转换。",
     nothing_to_convert: "没有需要转换的文件。",
     cancel: "取消",
     cancelling: "取消中…（当前页完成后停止）",
@@ -678,14 +622,6 @@ const EN: Strings = Strings {
     choose_folder: "Choose…",
     reveal_in_explorer: "Show in File Explorer",
     choose_output_folder_title: "Choose output folder",
-    cloud_heading: "Cloud mode (optional, bring your own API key)",
-    cloud_refine: "Refine text with Gemini (fix typos, vertical text and tables)",
-    remember_api_key: "Remember key (stored on this computer only)",
-    save_key_failed: "Failed to save the key: ",
-    clear_key_failed: "Failed to clear the key: ",
-    model_label: "Model",
-    cloud_inpaint: "Use Gemini to erase text on complex backgrounds",
-    cloud_key_required: "Enter a Gemini API key to start a cloud conversion.",
     nothing_to_convert: "No files to convert.",
     cancel: "Cancel",
     cancelling: "Cancelling… (stops after current page)",
@@ -761,14 +697,6 @@ const JA: Strings = Strings {
     choose_folder: "選択…",
     reveal_in_explorer: "エクスプローラーで表示",
     choose_output_folder_title: "出力フォルダを選択",
-    cloud_heading: "クラウドモード（任意。API キーは各自で用意）",
-    cloud_refine: "Gemini で文字を校正する（誤字・縦書き・表を補正）",
-    remember_api_key: "キーを記憶する（このコンピュータにのみ保存）",
-    save_key_failed: "キーを保存できませんでした：",
-    clear_key_failed: "キーを削除できませんでした：",
-    model_label: "モデル",
-    cloud_inpaint: "複雑な背景の文字消去に Gemini を使う",
-    cloud_key_required: "クラウド変換を始めるには Gemini API キーを入力してください。",
     nothing_to_convert: "変換するファイルがありません。",
     cancel: "キャンセル",
     cancelling: "キャンセル中…（現在のページ完了後に停止）",
@@ -844,14 +772,6 @@ const ES: Strings = Strings {
     choose_folder: "Elegir…",
     reveal_in_explorer: "Mostrar en el Explorador de archivos",
     choose_output_folder_title: "Elegir carpeta de salida",
-    cloud_heading: "Modo en la nube (opcional, con tu propia clave de API)",
-    cloud_refine: "Corregir el texto con Gemini (erratas, texto vertical y tablas)",
-    remember_api_key: "Recordar la clave (solo en este equipo)",
-    save_key_failed: "No se pudo guardar la clave: ",
-    clear_key_failed: "No se pudo borrar la clave: ",
-    model_label: "Modelo",
-    cloud_inpaint: "Usar Gemini para borrar texto sobre fondos complejos",
-    cloud_key_required: "Introduce una clave de API de Gemini para iniciar la conversión en la nube.",
     nothing_to_convert: "No hay archivos para convertir.",
     cancel: "Cancelar",
     cancelling: "Cancelando… (se detendrá al terminar la página actual)",
@@ -927,14 +847,6 @@ const FR: Strings = Strings {
     choose_folder: "Choisir…",
     reveal_in_explorer: "Afficher dans l’Explorateur de fichiers",
     choose_output_folder_title: "Choisir le dossier de sortie",
-    cloud_heading: "Mode cloud (facultatif, avec votre propre clé API)",
-    cloud_refine: "Corriger le texte avec Gemini (coquilles, texte vertical et tableaux)",
-    remember_api_key: "Mémoriser la clé (stockée sur cet ordinateur uniquement)",
-    save_key_failed: "Échec de l’enregistrement de la clé : ",
-    clear_key_failed: "Échec de la suppression de la clé : ",
-    model_label: "Modèle",
-    cloud_inpaint: "Utiliser Gemini pour effacer le texte sur les fonds complexes",
-    cloud_key_required: "Saisissez une clé API Gemini pour lancer une conversion dans le cloud.",
     nothing_to_convert: "Aucun fichier à convertir.",
     cancel: "Annuler",
     cancelling: "Annulation… (arrêt après la page en cours)",

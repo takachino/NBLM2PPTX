@@ -24,8 +24,13 @@ const OK: Color32 = Color32::from_rgb(0x2E, 0x8B, 0x57);
 /// 佇列中一個工作的狀態。
 enum Status {
     Waiting,
-    Running { fraction: f32, stage: String },
-    Done { text_boxes: usize, pictures: usize },
+    Running(model::JobProgress),
+    Done {
+        text_boxes: usize,
+        pictures: usize,
+        /// NB3 報告（`model::nb3_report_lines`）；沒用 NB3 時是空的。
+        nb3_report: Vec<String>,
+    },
     Skipped(Plan),
     Failed(String),
     Cancelled,
@@ -34,6 +39,8 @@ enum Status {
 struct Row {
     job: Job,
     status: Status,
+    /// 這份工作會送頁面到 NB3。
+    nb3: bool,
 }
 
 pub struct App {
@@ -54,6 +61,12 @@ pub struct App {
     events_rx: Receiver<Event>,
     message: Option<(Color32, String)>,
     debug: DebugHooks,
+    /// 雲端模式的同意畫面是否開著。
+    #[cfg(feature = "cloud")]
+    consent_dialog: bool,
+    /// 轉換前的確認畫面文字；`Some` 時顯示。
+    #[cfg(feature = "cloud")]
+    confirm: Option<String>,
 }
 
 impl App {
@@ -81,16 +94,46 @@ impl App {
             events_rx,
             message: None,
             debug,
+            #[cfg(feature = "cloud")]
+            consent_dialog: false,
+            #[cfg(feature = "cloud")]
+            confirm: None,
         };
         app.refresh_models();
-        #[cfg(all(feature = "cloud", not(feature = "appstore")))]
-        if let Some(saved_key) = n2p_cloud::load_saved_key()
-            && !saved_key.trim().is_empty()
+        // 雲端模式：有同意紀錄才勾選；金鑰從鑰匙圈讀（macOS 順便搬移舊的 cloud.json）
+        #[cfg(feature = "cloud")]
         {
-            app.settings.gemini_api_key = saved_key;
-            app.settings.remember_api_key = true;
+            app.settings.consent =
+                n2p_cloud::ConsentRecord::default_location().and_then(|record| record.load());
+            app.settings.nb3_enabled = app.settings.consent.is_some();
+            if let Some(key) = n2p_cloud::load_saved_key() {
+                app.settings.gemini_api_key = key;
+            }
+            // 刪掉超過保留期限的雲端快取；失敗不影響使用
+            if let Some(dir) = n2p_cloud::default_cache_dir() {
+                std::thread::spawn(move || {
+                    let _ =
+                        n2p_cloud::Cache::new(dir).purge_older_than(n2p_pipeline::CACHE_MAX_AGE);
+                });
+            }
         }
         DebugHooks::apply_settings(&preset, &mut app.settings);
+        #[cfg(feature = "cloud")]
+        {
+            if let Some(mode) = preset.nb3 {
+                app.settings.nb3_mode = mode;
+                if app.settings.consent.is_some() {
+                    app.settings.nb3_enabled = true;
+                } else {
+                    app.consent_dialog = true;
+                }
+            }
+            if preset.key_from_env
+                && let Ok(key) = std::env::var("GEMINI_API_KEY")
+            {
+                app.settings.gemini_api_key = key;
+            }
+        }
         model::add_pdfs(&mut app.pdfs, preset.pdfs);
         if let Some(mode) = preset.mode {
             app.mode = mode;
@@ -117,15 +160,77 @@ impl App {
         !self.models.is_empty() && n2p_image::models::ready(&self.models, purpose)
     }
 
-    fn start(&mut self, ctx: &egui::Context) {
+    /// App Store 版沒有預設輸出資料夾：先請使用者選。選了（或不需要選）回傳 `true`。
+    fn ensure_out_dir(&mut self) -> bool {
         let s = self.lang.strings();
-        self.message = None;
         if cfg!(feature = "appstore") && self.out_dir.is_none() {
             self.out_dir = pick_output_dir(s.choose_output_folder_title);
             if self.out_dir.is_none() {
                 self.message = Some((ERROR, s.select_output_folder_first.into()));
-                return;
+                return false;
             }
+        }
+        true
+    }
+
+    /// 按下「開始轉換」：有頁面要送 NB3 時先顯示確認畫面。
+    fn request_start(&mut self, ctx: &egui::Context) {
+        self.message = None;
+        if !self.ensure_out_dir() {
+            return;
+        }
+        #[cfg(feature = "cloud")]
+        if self.settings.nb3_enabled && self.mode.variants().contains(&model::Variant::Objects) {
+            match self.nb3_confirm_text() {
+                Ok(Some(text)) => {
+                    self.confirm = Some(text);
+                    return;
+                }
+                // 沒有頁面要送出（例如物件版都已存在）：直接開始
+                Ok(None) => {}
+                Err(error) => {
+                    self.message = Some((ERROR, error));
+                    return;
+                }
+            }
+        }
+        self.start(ctx);
+    }
+
+    /// 確認畫面的文字；沒有頁面要送出時回傳 `None`。
+    #[cfg(feature = "cloud")]
+    fn nb3_confirm_text(&self) -> Result<Option<String>, String> {
+        let lang = self.lang;
+        let jobs = model::plan_jobs(
+            &self.pdfs,
+            self.mode,
+            self.out_dir.as_deref(),
+            self.overwrite,
+            lang,
+        );
+        let range = match self.settings.pages.trim() {
+            "" => None,
+            text => Some(n2p_pipeline::parse_page_range(text).map_err(|e| e.to_string())?),
+        };
+        let pages = model::nb3_page_total(&jobs, range.as_deref(), &mut |pdf| {
+            n2p_pipeline::page_count(pdf)
+                .map_err(|error| lang.page_count_failed(&file_name(pdf), &error.to_string()))
+        })?;
+        if pages == 0 {
+            return Ok(None);
+        }
+        let estimate = model::estimate_nb3(pages);
+        Ok(Some(lang.confirm_send(
+            pages,
+            estimate.minutes_low,
+            estimate.minutes_high,
+        )))
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        self.message = None;
+        if !self.ensure_out_dir() {
+            return;
         }
         let lama_ready = self.ready(Purpose::Erase);
         let planned = model::plan_jobs(
@@ -138,11 +243,12 @@ impl App {
         let mut queue = Vec::new();
         self.rows.clear();
         for (index, (job, plan)) in planned.into_iter().enumerate() {
-            let status = if plan == Plan::Convert {
-                match model::convert_options(job.variant, &self.settings, lama_ready) {
+            let (status, nb3) = if plan == Plan::Convert {
+                match model::convert_options(job.variant, &self.settings, lama_ready, self.lang) {
                     Ok(options) => {
+                        let nb3 = uses_nb3(&options);
                         queue.push((index, job.clone(), options));
-                        Status::Waiting
+                        (Status::Waiting, nb3)
                     }
                     Err(error) => {
                         self.message = Some((ERROR, error));
@@ -151,12 +257,12 @@ impl App {
                     }
                 }
             } else {
-                Status::Skipped(plan)
+                (Status::Skipped(plan), false)
             };
-            self.rows.push(Row { job, status });
+            self.rows.push(Row { job, status, nb3 });
         }
         if queue.is_empty() {
-            self.message = Some((WARN, s.nothing_to_convert.into()));
+            self.message = Some((WARN, self.lang.strings().nothing_to_convert.into()));
             return;
         }
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -177,20 +283,20 @@ impl App {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
                 Event::Started { index } => {
-                    self.rows[index].status = Status::Running {
-                        fraction: 0.0,
-                        stage: s.status_preparing.into(),
-                    }
+                    let row = &mut self.rows[index];
+                    row.status = Status::Running(model::JobProgress::new(row.nb3, lang));
                 }
                 Event::Progress { index, progress } => {
-                    let (fraction, stage) = model::progress_fraction(progress, lang);
-                    self.rows[index].status = Status::Running { fraction, stage };
+                    if let Status::Running(job) = &mut self.rows[index].status {
+                        job.apply(progress, lang);
+                    }
                 }
                 Event::Finished { index, result } => {
                     self.rows[index].status = match result {
                         Outcome::Done(report) => Status::Done {
                             text_boxes: report.text_boxes,
                             pictures: report.pictures,
+                            nb3_report: self.nb3_report(&report),
                         },
                         Outcome::Failed(error) => Status::Failed(error),
                         Outcome::Cancelled => Status::Cancelled,
@@ -228,7 +334,18 @@ impl App {
         }
     }
 
-    fn overall_progress(&self) -> Option<(f32, String)> {
+    /// 轉換中設定不能改，所以完成時的細度就是這份工作用的細度。
+    fn nb3_report(&self, report: &n2p_pipeline::ConvertReport) -> Vec<String> {
+        #[cfg(feature = "cloud")]
+        if let Some(summary) = &report.nb3 {
+            return model::nb3_report_lines(summary, self.settings.nb3_mode, self.lang);
+        }
+        let _ = report;
+        Vec::new()
+    }
+
+    /// 整體進度、目前工作的說明，以及（有 NB3 時）逐頁狀態。
+    fn overall_progress(&self) -> Option<(f32, String, Vec<String>)> {
         let active: Vec<&Row> = self
             .rows
             .iter()
@@ -239,27 +356,63 @@ impl App {
         }
         let mut sum = 0.0;
         let mut label = String::new();
+        let mut pages = Vec::new();
         for (position, row) in active.iter().enumerate() {
             sum += match &row.status {
                 Status::Waiting => 0.0,
-                Status::Running { fraction, stage } => {
+                Status::Running(job) => {
                     label = self.lang.overall_progress_label(
                         position + 1,
                         active.len(),
                         &file_name(&row.job.pdf),
                         row.job.variant.label(self.lang),
-                        stage,
+                        job.stage(),
                     );
-                    *fraction
+                    pages = job
+                        .board()
+                        .map(|board| board.page_lines(self.lang))
+                        .unwrap_or_default();
+                    job.fraction()
                 }
                 _ => 1.0,
             };
         }
-        Some((sum / active.len() as f32, label))
+        Some((sum / active.len() as f32, label, pages))
+    }
+}
+
+impl App {
+    /// 同意畫面或確認畫面開著。
+    fn dialog_open(&self) -> bool {
+        #[cfg(feature = "cloud")]
+        return self.consent_dialog || self.confirm.is_some();
+        #[cfg(not(feature = "cloud"))]
+        false
+    }
+
+    /// 刪除已儲存的金鑰並清空欄位。
+    #[cfg(feature = "cloud")]
+    fn delete_key_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button(self.lang.cloud().delete_key).clicked() {
+            match n2p_cloud::clear_saved_key() {
+                Ok(()) => self.settings.gemini_api_key.clear(),
+                Err(error) => {
+                    self.message = Some((ERROR, self.lang.delete_key_failed(&error.to_string())));
+                }
+            }
+        }
     }
 }
 
 impl eframe::App for App {
+    /// 轉換中關閉 App：先取消（終止 curl），等工作執行緒清掉暫存再結束。
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.running {
+            self.cancel.store(true, Ordering::Relaxed);
+            worker::wait_for_idle(&self.events_rx, std::time::Duration::from_secs(3));
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
 
@@ -271,7 +424,11 @@ impl eframe::App for App {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !dropped.is_empty() && !self.running {
+        if !dropped.is_empty() && !model::accepts_dropped_files(self.running, self.dialog_open()) {
+            if !self.running {
+                self.message = Some((WARN, self.lang.cloud().close_dialog_first.into()));
+            }
+        } else if !dropped.is_empty() {
             let count = dropped.len();
             let added = model::add_pdfs(&mut self.pdfs, dropped);
             if added < count {
@@ -300,6 +457,15 @@ impl eframe::App for App {
                 self.queue(ui);
             });
         });
+
+        #[cfg(feature = "cloud")]
+        if self.consent_dialog {
+            self.consent_modal(ctx);
+        }
+        #[cfg(feature = "cloud")]
+        if self.confirm.is_some() {
+            self.confirm_modal(ctx);
+        }
 
         self.debug.tick(ctx, self.running);
         if self.debug.autofetch_due() && self.missing_models() {
@@ -489,6 +655,157 @@ impl App {
         }
     }
 
+    /// 進階設定裡的雲端模式區塊。
+    #[cfg(feature = "cloud")]
+    fn cloud_section(&mut self, ui: &mut egui::Ui) {
+        use n2p_cloud::LayersMode;
+        let lang = self.lang;
+        let c = lang.cloud();
+        ui.add_space(6.0);
+        ui.label(RichText::new(c.section_title).strong());
+        let mut checked = self.settings.nb3_enabled;
+        if ui.checkbox(&mut checked, c.enable_checkbox).changed() {
+            if !checked {
+                // 取消勾選即撤回同意；下次勾選重新詢問
+                self.settings.nb3_enabled = false;
+                self.settings.consent = None;
+                if let Some(record) = n2p_cloud::ConsentRecord::default_location()
+                    && let Err(error) = record.revoke()
+                {
+                    self.message = Some((ERROR, lang.consent_delete_failed(&error.to_string())));
+                }
+            } else if self.settings.consent.is_some() {
+                self.settings.nb3_enabled = true;
+            } else {
+                // 維持未勾選，先讓使用者讀資料傳送說明
+                self.consent_dialog = true;
+            }
+        }
+        ui.indent("nb3-options", |ui| {
+            if self.settings.nb3_enabled {
+                ui.horizontal(|ui| {
+                    ui.label("API Key");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.gemini_api_key)
+                            .password(true)
+                            .hint_text(c.key_hint)
+                            .desired_width(240.0),
+                    );
+                    if response.lost_focus()
+                        && model::key_looks_valid(&self.settings.gemini_api_key)
+                        && let Err(error) = n2p_cloud::save_key(&self.settings.gemini_api_key)
+                    {
+                        self.message = Some((ERROR, lang.save_key_failed(&error.to_string())));
+                    }
+                    self.delete_key_button(ui);
+                });
+                ui.horizontal(|ui| {
+                    ui.label(c.detail_label);
+                    ui.radio_value(
+                        &mut self.settings.nb3_mode,
+                        LayersMode::Standard,
+                        c.detail_standard,
+                    );
+                    ui.radio_value(&mut self.settings.nb3_mode, LayersMode::Fine, c.detail_fine);
+                });
+                if self.mode == OutputMode::Standard {
+                    ui.label(RichText::new(c.objects_only_note).color(WARN));
+                }
+            }
+            // 撤回同意後（或舊版搬來的金鑰）仍可刪除金鑰，不必重新同意
+            if !self.settings.nb3_enabled && self.settings.offers_key_deletion() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(c.key_saved).weak());
+                    self.delete_key_button(ui);
+                });
+            }
+            ui.label(RichText::new(c.billing_note).weak().size(12.0));
+            // 轉換中整個區塊停用：清除會刪掉進行中的暫存
+            if ui.button(c.clear_cache).clicked() {
+                let purged = n2p_cloud::default_cache_dir()
+                    .ok_or_else(|| c.cache_folder_missing.to_owned())
+                    .and_then(|dir| {
+                        n2p_cloud::Cache::new(dir)
+                            .purge_older_than(std::time::Duration::ZERO)
+                            .map_err(|e| e.to_string())
+                    });
+                self.message = Some(match purged {
+                    Ok(count) => (OK, lang.cache_cleared(count)),
+                    Err(error) => (ERROR, lang.cache_clear_failed(&error)),
+                });
+            }
+        });
+    }
+
+    /// 轉換前的確認：再按一次「開始轉換」才送出。
+    #[cfg(feature = "cloud")]
+    fn confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.confirm.clone() else {
+            return;
+        };
+        let c = self.lang.cloud();
+        let modal = egui::Modal::new(egui::Id::new("nb3-confirm")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.label(RichText::new(text).strong());
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let start = ui.button(RichText::new(c.confirm_start).strong()).clicked();
+                let back = ui.button(c.back).clicked();
+                (start, back)
+            })
+            .inner
+        });
+        let (start, back) = modal.inner;
+        if start {
+            self.confirm = None;
+            self.start(ctx);
+        } else if back || modal.should_close() {
+            self.confirm = None;
+        }
+    }
+
+    /// 雲端模式的同意畫面：按「同意並啟用」才寫入同意紀錄並勾選。
+    #[cfg(feature = "cloud")]
+    fn consent_modal(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
+        let c = lang.cloud();
+        let modal = egui::Modal::new(egui::Id::new("nb3-consent")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.heading(c.consent_title);
+            ui.add_space(6.0);
+            ui.label(c.consent_intro);
+            ui.add_space(4.0);
+            for line in c.consent_lines {
+                ui.label(format!("• {line}"));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let agree = ui.button(RichText::new(c.consent_agree).strong()).clicked();
+                let cancel = ui.button(lang.strings().cancel).clicked();
+                (agree, cancel)
+            })
+            .inner
+        });
+        let (agree, cancel) = modal.inner;
+        if agree {
+            let granted = n2p_cloud::ConsentRecord::default_location()
+                .ok_or_else(|| c.settings_folder_missing.to_owned())
+                .and_then(|record| record.grant().map_err(|e| e.to_string()));
+            match granted {
+                Ok(consent) => {
+                    self.settings.consent = Some(consent);
+                    self.settings.nb3_enabled = true;
+                }
+                Err(error) => {
+                    self.message = Some((ERROR, lang.consent_save_failed(&error.to_string())))
+                }
+            }
+            self.consent_dialog = false;
+        } else if cancel || modal.should_close() {
+            self.consent_dialog = false;
+        }
+    }
+
     fn advanced(&mut self, ui: &mut egui::Ui) {
         let s = self.lang.strings();
         // 固定 id_salt：切換語言時標題文字改變，不重設展開／收合狀態
@@ -529,70 +846,11 @@ impl App {
                                 .desired_width(160.0),
                         );
                     });
-                    #[cfg(all(feature = "cloud", not(feature = "appstore")))]
-                    {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(s.cloud_heading).strong());
-                        ui.checkbox(&mut self.settings.cloud_refine, s.cloud_refine);
-                        if self.settings.cloud_refine {
-                            ui.indent("cloud-options", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("API Key");
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.settings.gemini_api_key,
-                                        )
-                                        .password(true)
-                                        .hint_text("AIza...")
-                                        .desired_width(220.0),
-                                    );
-                                    if resp.changed()
-                                        && self.settings.remember_api_key
-                                        && !self.settings.gemini_api_key.trim().is_empty()
-                                    {
-                                        let _ = n2p_cloud::save_key(&self.settings.gemini_api_key);
-                                    }
-                                });
-                                let remember_resp = ui.checkbox(
-                                    &mut self.settings.remember_api_key,
-                                    s.remember_api_key,
-                                );
-                                if remember_resp.changed() {
-                                    if self.settings.remember_api_key {
-                                        if !self.settings.gemini_api_key.trim().is_empty()
-                                            && let Err(err) =
-                                                n2p_cloud::save_key(&self.settings.gemini_api_key)
-                                        {
-                                            self.message = Some((
-                                                ERROR,
-                                                format!("{}{err}", s.save_key_failed),
-                                            ));
-                                        }
-                                    } else if let Err(err) = n2p_cloud::clear_saved_key() {
-                                        self.message =
-                                            Some((ERROR, format!("{}{err}", s.clear_key_failed)));
-                                    }
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.label(s.model_label);
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.settings.gemini_model)
-                                            .hint_text("gemini-2.5-flash")
-                                            .desired_width(180.0),
-                                    );
-                                });
-                                ui.checkbox(&mut self.settings.cloud_inpaint, s.cloud_inpaint);
-                                if self.settings.gemini_api_key.trim().is_empty() {
-                                    ui.label(RichText::new(s.cloud_key_required).color(WARN));
-                                }
-                            });
-                        } else {
-                            self.settings.cloud_inpaint = false;
-                        }
-                    }
                 });
                 let lang = self.lang;
                 let s = lang.strings();
+                #[cfg(feature = "cloud")]
+                ui.add_enabled_ui(!self.running, |ui| self.cloud_section(ui));
                 ui.add_space(6.0);
                 ui.label(RichText::new(s.models_heading).strong());
                 if let Some(error) = &self.models_error {
@@ -646,7 +904,7 @@ impl App {
         let lang = self.lang;
         let s = lang.strings();
         section(ui, s.results_title, |ui| {
-            for row in &self.rows {
+            for (index, row) in self.rows.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let name = lang
                         .job_display_name(&file_name(&row.job.pdf), row.job.variant.label(lang));
@@ -655,17 +913,20 @@ impl App {
                             ui.label(RichText::new(s.status_waiting).weak());
                             ui.label(name);
                         }
-                        Status::Running { fraction, stage } => {
+                        Status::Running(job) => {
                             ui.spinner();
                             ui.label(name);
                             ui.label(
-                                RichText::new(lang.running_stage_percent(stage, fraction * 100.0))
-                                    .weak(),
+                                RichText::new(
+                                    lang.running_stage_percent(job.stage(), job.fraction() * 100.0),
+                                )
+                                .weak(),
                             );
                         }
                         Status::Done {
                             text_boxes,
                             pictures,
+                            ..
                         } => {
                             ui.label(RichText::new(s.status_done).color(OK));
                             ui.label(name);
@@ -701,6 +962,19 @@ impl App {
                         }
                     }
                 });
+                if let Status::Done { nb3_report, .. } = &row.status
+                    && !nb3_report.is_empty()
+                {
+                    ui.indent(("nb3-report", index), |ui| {
+                        egui::CollapsingHeader::new(self.lang.cloud().report_heading)
+                            .id_salt(("nb3-report", index))
+                            .show(ui, |ui| {
+                                for line in nb3_report {
+                                    ui.label(RichText::new(line).size(12.0));
+                                }
+                            });
+                    });
+                }
             }
         });
     }
@@ -708,9 +982,19 @@ impl App {
     fn actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let s = self.lang.strings();
         if self.running {
-            if let Some((fraction, label)) = self.overall_progress() {
-                ui.add(egui::ProgressBar::new(fraction).show_percentage());
+            if let Some((fraction, label, pages)) = self.overall_progress() {
+                let bar = ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                if !pages.is_empty() {
+                    bar.on_hover_ui(|ui| {
+                        for line in &pages {
+                            ui.label(line);
+                        }
+                    });
+                }
                 ui.label(label);
+            }
+            if self.rows.iter().any(|row| row.nb3) {
+                ui.label(RichText::new(self.lang.cloud().keep_awake_note).color(WARN));
             }
         } else if let Some((color, text)) = &self.message {
             ui.label(RichText::new(text).color(*color));
@@ -728,19 +1012,40 @@ impl App {
             } else {
                 let count = self.pdfs.len() * self.mode.variants().len();
                 let label = self.lang.start_conversion(count);
+                // 雲端模式只套用在物件版：只有要產生物件版時才擋
+                let blocker = self
+                    .mode
+                    .variants()
+                    .contains(&model::Variant::Objects)
+                    .then(|| self.settings.cloud_blocker(self.lang))
+                    .flatten();
                 if ui
                     .add_enabled(
-                        count > 0 && !self.fetching && !self.settings.cloud_missing_key(),
+                        count > 0 && !self.fetching && blocker.is_none(),
                         egui::Button::new(RichText::new(label).strong()),
                     )
                     .clicked()
                 {
-                    self.start(ctx);
+                    self.request_start(ctx);
+                }
+                if let Some(reason) = blocker {
+                    ui.label(RichText::new(reason).color(WARN));
                 }
             }
             ui.label(RichText::new(s.speed_estimate_note).weak());
         });
     }
+}
+
+/// 這份工作會不會送頁面到 NB3。
+#[cfg(feature = "cloud")]
+fn uses_nb3(options: &n2p_pipeline::ConvertOptions) -> bool {
+    options.cloud_layers.is_some()
+}
+
+#[cfg(not(feature = "cloud"))]
+fn uses_nb3(_: &n2p_pipeline::ConvertOptions) -> bool {
+    false
 }
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -922,4 +1227,30 @@ fn install_cjk_font(ctx: &egui::Context, lang: Language) {
         monospace.push(key);
     }
     ctx.set_fonts(fonts);
+}
+
+#[cfg(all(test, feature = "cloud"))]
+mod tests {
+    use crate::i18n::Language;
+
+    /// 同意畫面（繁中）與隱私權政策（中英文）對快取保留的說法一致：過期項目在下次開啟 App 時刪除。
+    #[test]
+    fn consent_and_privacy_policy_agree_on_cache_retention() {
+        let phrase = "超過 7 天的項目會在下次開啟 App 時自動刪除";
+        let privacy = include_str!("../../../../PRIVACY.md");
+        let zh = Language::ZhTw.cloud().consent_lines;
+        assert!(zh.iter().any(|l| l.contains(phrase)));
+        assert!(privacy.contains(phrase));
+        assert!(privacy.contains("deleted automatically the next time you open the app"));
+        // 舊說法（App 不開就不會刪，「最多」不成立）
+        assert!(!zh.iter().any(|l| l.contains("最多 7 天")));
+        assert!(!privacy.contains("最多 7 天") && !privacy.contains("at most 7 days"));
+        // 全語言都要寫出 7 天
+        for &lang in Language::ALL {
+            assert!(
+                lang.cloud().consent_lines.iter().any(|l| l.contains('7')),
+                "{lang:?}"
+            );
+        }
+    }
 }
